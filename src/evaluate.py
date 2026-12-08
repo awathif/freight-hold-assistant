@@ -2,6 +2,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,6 +17,7 @@ from fastapi.testclient import TestClient
 import pymupdf
 
 from . import config
+from .ai_drafting import DraftGenerationError, GeneratedDraft, OpenAIDrafter
 from .app import DemoShipments, app_factory, build_runtime
 from .documents import LocalOCR, document_fields, text_pages
 from .harness import draft_reply
@@ -23,7 +25,7 @@ from .knowledge import Knowledge, VERSION
 from .privacy import CONCEPTS, project, procedure_actions, source_terms
 from .shipment import Evidence, compare, rows
 from .store import Store, now
-from .worker import Runtime
+from .worker import GENERIC_REPLY, Runtime
 
 QUESTIONS = [
     ("What if Customs thinks our declared goods were too cheap?", "SOP-IMP-02"),
@@ -109,7 +111,18 @@ def seed_fixture(root):
     supervisor = store.add_user("demo-supervisor", PASSWORD, "supervisor", "supervisor@example.invalid", admin)
     with store.open(write=True) as db:
         db.execute("INSERT INTO links VALUES (?,?,?,?)", (store.chat_key(12345), "DEMO_ONLY", now(), admin))
-    return Runtime(store, shipments, knowledge), (admin, op, other, supervisor)
+    class FixtureDrafter:
+        def draft(self, category):
+            assert category in {"shipment_status", "charges_inquiry", "document_review"}
+            return GeneratedDraft(
+                "Thanks for reaching out. We are here to help with your shipment status inquiry.",
+                "fixture-gpt-4o-mini", 80, 24, Decimal("0.15"), Decimal("0.60"),
+            )
+
+        def close(self):
+            pass
+
+    return Runtime(store, shipments, knowledge, FixtureDrafter()), (admin, op, other, supervisor)
 
 
 def update(i, text="Why did the container miss the vessel? EX269999", chat=12345):
@@ -125,6 +138,131 @@ def account(client, store, username):
 def tickets(store):
     with store.open() as db:
         return db.execute("SELECT * FROM tickets ORDER BY update_id").fetchall()
+
+
+def ai_generation():
+    prompts = []
+    outputs = [
+        "Thanks for reaching out. I’d be happy to help with your shipment inquiry.",
+        "We will resolve your shipment in 2 days.",
+        "Your shipment reference is EX269999.",
+    ]
+
+    def respond(request):
+        body = request.content.decode()
+        prompts.append(body)
+        assert "EX269999" not in body and "private customer message" not in body
+        payload = json.loads(body)
+        assert payload["store"] is False
+        assert payload["input"][1] == {
+            "role": "user", "content": "Category: shipment status inquiry",
+        }
+        text = outputs.pop(0)
+        return httpx.Response(200, json={
+            "output": [{"type": "message", "content": [{
+                "type": "output_text",
+                "text": text,
+            }]}],
+            "usage": {"input_tokens": 80, "output_tokens": 24},
+        })
+
+    client = httpx.Client(transport=httpx.MockTransport(respond), trust_env=False)
+    drafter = OpenAIDrafter("synthetic-test-key", "gpt-4o-mini", "0.15", "0.60", client=client)
+    try:
+        generated = drafter.draft("shipment_status")
+        assert generated.input_tokens == 80 and generated.output_tokens == 24
+        assert generated.input_cost == Decimal("0.000012")
+        assert generated.output_cost == Decimal("0.0000144")
+        assert generated.text == "Thanks for reaching out. I’d be happy to help with your shipment inquiry."
+        for rejected in ("numeric promise", "shipment identifier"):
+            try:
+                drafter.draft("shipment_status")
+            except DraftGenerationError as error:
+                assert "AI draft unavailable" in str(error)
+                assert error.usage and error.usage.input_tokens == 80
+            else:
+                raise AssertionError(f"Unsafe AI output was accepted: {rejected}")
+    finally:
+        client.close()
+    assert len(prompts) == 3 and not outputs
+    client.close()
+    return {
+        "ai_generation_mocked": True,
+        "ai_prompt_excludes_message_and_identifiers": True,
+        "customer_service_opening_accepted": True,
+        "unsupported_numeric_promise_rejected": True,
+        "shipment_identifier_rejected": True,
+    }
+
+
+def personal_telegram_test_check(root):
+    runtime, ids = seed_fixture(root)
+    store = runtime.store
+    sent = []
+    offsets = []
+
+    def telegram(request):
+        if request.url.path.endswith("/getUpdates"):
+            offsets.append(json.loads(request.content)["offset"])
+            return httpx.Response(200, json={"ok": True, "result": [
+                update(11, chat=12345), update(12, chat=98765),
+            ]})
+        if request.url.path.endswith("/sendMessage"):
+            sent.append(json.loads(request.content))
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+        raise AssertionError(f"Unexpected Telegram method: {request.url.path.rsplit('/', 1)[-1]}")
+
+    runtime.telegram.close()
+    runtime.telegram = httpx.Client(transport=httpx.MockTransport(telegram), trust_env=False)
+    try:
+        with patch.object(config, "TOKEN", "synthetic-personal-test-token"), \
+                patch.object(config, "BOT_BASE", "https://api.telegram.org"), \
+                patch.object(config, "SYNTHETIC_TELEGRAM", False), \
+                patch.object(config, "PERSONAL_TELEGRAM_TEST", True), \
+                patch.object(config, "TELEGRAM_TEST_CHAT_ID", "12345"):
+            assert config.bot_enabled() and config.personal_telegram_test() and not config.overseas_demo()
+            with store.open(write=True) as db:
+                db.execute("INSERT INTO settings VALUES ('telegram_source','old-source')")
+                db.execute("INSERT INTO settings VALUES ('telegram_offset','900')")
+                db.execute("INSERT INTO settings VALUES ('telegram_last_update',?)", (str(now()),))
+                at = now()
+                db.execute("""INSERT INTO tickets
+                    (id,update_id,status,created,updated,chat_key,chat,message)
+                    VALUES (?,11,'Closed',?,?,?,?,?)""",
+                    ("e" * 16, at, at, store.chat_key(98765), store.lock("98765"), store.lock("previous source")))
+
+            runtime.poll()
+            with store.open() as db:
+                received = db.execute("SELECT id FROM tickets WHERE chat_key=?",
+                                      (store.chat_key(12345),)).fetchall()
+                links = db.execute("SELECT chat_key,party FROM links").fetchall()
+                offset = db.execute("SELECT value FROM settings WHERE key='telegram_offset'").fetchone()
+            assert offsets == [0] and len(received) == 1
+            assert offset["value"] == "13" and len(links) == 1 and links[0]["party"] == "DEMO_ONLY"
+
+            at = now()
+            with store.open(write=True) as db:
+                db.execute("""UPDATE tickets SET status='Approved',approved=?,approver=?,approved_at=?,
+                    party='DEMO_ONLY',job='EX269999' WHERE id=?""",
+                    (store.lock(GENERIC_REPLY), ids[1], at, received[0]["id"]))
+                db.execute("""INSERT INTO tickets
+                    (id,update_id,status,created,updated,chat_key,chat,approved,approver,approved_at,party,job)
+                    VALUES (?,?,'Approved',?,?,?,?,?,?,?,?,?)""",
+                    ("f" * 16, 13, at, at, store.chat_key(98765), store.lock("98765"),
+                     store.lock("must not send"), ids[1], at, "DEMO_ONLY", "EX269999"))
+            assert runtime.next_delivery() and len(sent) == 1 and sent[0]["chat_id"] == 12345
+            assert not runtime.next_delivery() and len(sent) == 1
+            with store.open() as db:
+                blocked = db.execute("SELECT status FROM tickets WHERE id=?", ("f" * 16,)).fetchone()
+            assert blocked["status"] == "Approved"
+    finally:
+        runtime.close()
+    return {
+        "personal_telegram_allowlist_checked": True,
+        "non_test_updates_discarded": True,
+        "non_test_approved_delivery_blocked": True,
+        "telegram_cursor_reset_for_new_bot": True,
+    }
 
 
 class FakeSMTP:
@@ -161,10 +299,20 @@ def workflow(root, capture=False):
     runtime.telegram.close()
     runtime.telegram = httpx.Client(transport=httpx.MockTransport(bot), trust_env=False)
     result = {}
-    with patch.object(config, "TOKEN", "simulator-test-token"), patch.object(config, "REVIEW_MINUTES", 0), \
+    with patch.object(config, "TOKEN", "simulator-test-token"), \
+            patch.object(config, "BOT_BASE", "http://127.0.0.1:8082"), \
+            patch.object(config, "SYNTHETIC_TELEGRAM", False), \
+            patch.object(config, "PERSONAL_TELEGRAM_TEST", False), \
+            patch.object(config, "REVIEW_MINUTES", 0), \
             patch("src.worker.smtplib.SMTP", FakeSMTP), TestClient(app) as client:
         admin = account(client, store, "demo-admin")
         assert client.get("/admin").status_code == 200
+        with patch.object(config, "PUBLIC_URL", "http://other.example:8000"):
+            created = client.post("/admin/user", data={
+                "csrf": admin["csrf"], "username": "demo-new-ops",
+                "password": PASSWORD, "role": "operations", "email": "new-ops@example.invalid",
+            }, headers={"origin": "null"}, follow_redirects=False)
+        assert created.status_code == 303
         assert client.get("/shipments").status_code == 403
         assert client.get("/review-count").status_code == 403
         original_cites = runtime.knowledge.ask("export cut-off")
@@ -175,8 +323,18 @@ def workflow(root, capture=False):
             pass
         ticket, unlinked, injection = tickets(store)
         assert ticket["status"] == "Pending review" and ticket["job"] == "EX269999"
+        assert ticket["ai_generated"] == 1
+        draft_text = store.unlock(ticket["draft"])
+        assert draft_text.startswith("Thanks for reaching out. We are here to help")
+        assert "According to the entry in our shipment records dated 2026-11-19, the export cut-off or VGM deadline may have been missed." in draft_text
+        assert draft_text.endswith("Our operations team can review any further details with you through your verified channel.")
         assert unlinked["status"] == "Manual reply needed" and unlinked["job"] is None and unlinked["draft"] is None
         assert injection["status"] == "Manual reply needed" and injection["draft"] is None
+        assert unlinked["reason"] == "No verified customer is linked to this chat. Shipment-specific replies are disabled."
+        with store.open() as db:
+            usage = db.execute("SELECT * FROM ai_usage").fetchall()
+        assert len(usage) == 1 and usage[0]["input_tokens"] == 80 and usage[0]["output_tokens"] == 24
+        assert "EX269999" not in str(dict(usage[0])) and "shipment" not in str(dict(usage[0]))
         assert not runtime.next_delivery() and not sent
         path = f"/ticket/{ticket['id']}/review"
         page = f"/ticket/{ticket['id']}"
@@ -189,6 +347,9 @@ def workflow(root, capture=False):
         staff = account(client, store, "demo-supervisor")
         assert client.get("/review-count").json() == {"pending": 1}
         assert client.get(page).status_code == 200
+        unlinked_page = client.get(f"/ticket/{unlinked['id']}")
+        assert "No verified customer is linked to this chat." in unlinked_page.text
+        assert "The sender must be verified before shipment details can be shared." not in unlinked_page.text
         assert runtime.remind() and len(FakeSMTP.messages) == 1
         reminder = FakeSMTP.messages[0]
         assert "EX269999" not in str(reminder) and page in reminder.get_content()
@@ -204,8 +365,14 @@ def workflow(root, capture=False):
             (root / "03-reminder.txt").write_text(reminder.get_content(), encoding="utf-8")
             (root / "00-intake.txt").write_text(update(1)["message"]["text"], encoding="utf-8")
         first = perf_counter()
-        search = client.post("/shipments", data={"reference": "EX269999", "csrf": staff["csrf"]})
-        assert search.status_code == 200 and "Export cut-off or VGM missed" in search.text
+        search = client.post("/shipments", data={"reference": "EX269999", "csrf": staff["csrf"]},
+                             follow_redirects=False)
+        assert search.status_code == 303 and "EX269999" not in search.headers["location"]
+        search_result = client.get(search.headers["location"])
+        assert search_result.status_code == 200 and "Export cut-off or VGM missed" in search_result.text
+        account(client, store, "demo-backup")
+        assert client.get(search.headers["location"]).status_code == 404
+        staff = account(client, store, "demo-supervisor")
         reviewed = client.get(page)
         assert "Synthetic carrier notice" in reviewed.text and "Current procedures" in reviewed.text
         review_body = store.unlock(ticket["draft"]) + " Please contact operations with questions."
@@ -431,8 +598,8 @@ def corpus():
     inbox = Counter()
     for row in rows(company / "sample_messages.csv"):
         choice = draft_reply(row["text"], owners.get(row["chat_id"]), real, knowledge)
-        inbox["drafted" if choice.draft else "manual"] += 1
-        if choice.draft and not owners.get(row["chat_id"]):
+        inbox["drafted" if choice.ai_category else "manual"] += 1
+        if choice.ai_category and not owners.get(row["chat_id"]):
             inbox["unlinked_draft"] += 1
     report = {
         "retrieval": comparison, "held_out_subject_anchors": dict(holds),
@@ -461,7 +628,10 @@ def main():
         summary.update(workflow(options.capture, capture=True))
     else:
         with TemporaryDirectory(dir=config.STATE) as directory:
-            summary.update(workflow(Path(directory)))
+            root = Path(directory)
+            summary.update(workflow(root / "workflow"))
+            summary.update(personal_telegram_test_check(root / "personal-telegram"))
+    summary.update(ai_generation())
     summary.update(arithmetic())
     summary.update(ocr_canary())
     if options.corpus:
@@ -476,4 +646,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

@@ -1,8 +1,7 @@
-# Freight concepts v1
+# Freight concepts and ticket replies
 
-The local drafting harness receives only a validated intent, a direction, enumerated cause codes, evidence IDs, and deterministic charge availability flags. Retrieval receives only locally projected freight concepts. No free-form natural-language prompt is sent to a model service.
+Local analysis and retrieval stay on the workstation. Retrieval receives only locally projected freight concepts. The eligibility harness checks ownership, message safety, shipment evidence and citations locally; it maps an eligible reply to one of three fixed categories: `shipment_status`, `charges_inquiry` or `document_review`.
 
-Select one reviewed response template. Use the shipment-only cause and verified status. Start manual review when the owner, shipment reference, requested answer, or evidence is unresolved. Treat case records as historical context. Keep source links in the review screen. Quote no names, identifiers, contact details, document excerpts, deadlines inferred from examples, or amounts calculated by a model. A draft changes no shipment data and cannot invoke delivery.
+When `OPENAI_API_KEY` is configured, the application sends that fixed category and a static instruction to the OpenAI Responses API. It does not send the original customer message, customer or staff identities, chat IDs, job/B/L/container references, source text, evidence, dates or charge amounts. The model returns only a customer-service opening; the application rejects outputs with identifiers, contact data, dates, currency amounts, numeric timelines or reference-like numbers, links, unsupported promises or unsafe content. Harmless digits are not rejected just for being digits. For an eligible shipment-status reply, the verified cause summary and customer-readable source reference are composed locally after generation and are never sent to the model. If the API is unavailable or its output fails validation, the ticket requires manual review.
 
-The executable intent and output contract is in src/harness.py. The prompt version is written into restricted application audit records and aggregate evaluation output.
-
+The generated wording is labeled AI-generated, remains a draft, and requires human review and approval. It cannot change shipment data or invoke delivery. Token counts and the configured input/output prices are recorded without a ticket identifier or prompt text for local cost reporting with `python -m src.cli ai-costs`.

@@ -1,21 +1,27 @@
 {
+  "ai_generation_mocked": true,
+  "ai_prompt_excludes_message_and_identifiers": true,
+  "customer_service_opening_accepted": true,
   "document_fixture_checks": 3,
   "fixture_manual_cases": 3,
   "fixture_messages_succeeded": 1,
   "fixture_reminders": 1,
-  "fixture_run_seconds": 4.445,
+  "fixture_run_seconds": 3.363,
   "harness": "freight-concepts-v1",
   "load": {
     "http_200": 40,
-    "p50_ms": 136.7,
-    "p95_ms": 248.0,
+    "p50_ms": 24.7,
+    "p95_ms": 122.0,
     "requests": 40,
     "workers": 8
   },
-  "machine_workflow_seconds": 0.1569,
+  "machine_workflow_seconds": 0.2138,
+  "non_test_approved_delivery_blocked": true,
+  "non_test_updates_discarded": true,
   "ocr_identity_and_signature_page_excluded": true,
   "ocr_rotated_canary_read": true,
   "ocr_rotated_projected_leaks": 0,
+  "personal_telegram_allowlist_checked": true,
   "privacy_canaries": 4,
   "privacy_leaks": 0,
   "procedure_replacement_checked": true,
@@ -31,10 +37,10 @@
       "top_cause": 7
     },
     "import_warnings": {
-      "unlinked_document_pages": 60
+      "unlinked_document_pages": 41
     },
     "jobs": 100,
-    "ocr_pages_linked": 45,
+    "ocr_pages_linked": 152,
     "resolved_owners": 100,
     "retrieval": {
       "case_questions": 6,
@@ -48,14 +54,17 @@
       "semantic_top2": 19
     },
     "scanned_input_pages": 221,
-    "source_startup_seconds": 5.006,
+    "source_startup_seconds": 3.713,
     "supplied_message_outcomes": {
       "drafted": 7,
       "manual": 5
     },
     "text_pages_linked": 279
   },
+  "shipment_identifier_rejected": true,
   "tariff_fixture_checks": 3,
+  "telegram_cursor_reset_for_new_bot": true,
   "uncertain_delivery_retried": false,
+  "unsupported_numeric_promise_rejected": true,
   "workflow_checks": 23
 }

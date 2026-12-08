@@ -8,6 +8,7 @@ from time import monotonic
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -39,8 +40,11 @@ COOKIE = "freight_session"
 TICKET_ID = re.compile(r"[0-9a-f]{16}")
 TRACKER_LABEL = re.compile(r"Ops_Tracker.xlsx · (.+) · row (\d+) · remarks ([A-Z]{1,3})")
 SOURCE_ID = re.compile(r"[a-f\d]{22}")
+SHIPMENT_RESULT_ID = re.compile(r"[A-Za-z0-9_-]{32}")
 REVIEWER_ROLES = {"operations", "supervisor"}
 MYT = timezone(timedelta(hours=8))
+SHIPMENT_RESULT_TTL = 30 * 60
+SHIPMENT_RESULT_LIMIT = 128
 
 
 class DemoShipments(Shipments):
@@ -56,6 +60,15 @@ class DemoShipments(Shipments):
 
 
 def build_runtime(directory=None):
+    if config.PERSONAL_TELEGRAM_TEST and config.SYNTHETIC_TELEGRAM:
+        raise RuntimeError("Set TELEGRAM_SYNTHETIC_DEMO=0 when enabling personal Telegram test mode.")
+    if config.PERSONAL_TELEGRAM_TEST and not config.personal_telegram_test():
+        raise RuntimeError(
+            "Personal Telegram test mode requires TELEGRAM_API_BASE=https://api.telegram.org "
+            "and a numeric TELEGRAM_TEST_CHAT_ID."
+        )
+    if config.PERSONAL_TELEGRAM_TEST and not config.bot_enabled():
+        raise RuntimeError("Personal Telegram test mode requires a valid TELEGRAM_BOT_TOKEN.")
     demo = config.overseas_demo()
     if demo and not config.SYNTHETIC_TELEGRAM:
         raise RuntimeError("The overseas Telegram endpoint requires isolated synthetic demo mode.")
@@ -97,8 +110,29 @@ def check_csrf(request, user, submitted):
     if not hmac.compare_digest(user["csrf"], submitted):
         raise HTTPException(403, "The form expired. Reload the page and try again.")
     origin = request.headers.get("origin")
-    if origin and origin.rstrip("/") != config.PUBLIC_URL:
-        raise HTTPException(403, "The request origin is not permitted.")
+    if origin:
+        def origin_key(value):
+            try:
+                parsed = urlsplit(value)
+                if (parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname
+                        or parsed.username or parsed.password or parsed.path not in {"", "/"}
+                        or parsed.query or parsed.fragment):
+                    return None
+                port = parsed.port
+                if port is None:
+                    port = 443 if parsed.scheme.lower() == "https" else 80
+            except ValueError:
+                return None
+            return parsed.scheme.lower(), parsed.hostname.lower(), port
+
+        allowed_origins = {origin_key(config.PUBLIC_URL), origin_key(str(request.base_url))}
+        # Opaque origins are accepted only after the session-bound CSRF token check above.
+        if origin != "null" and origin_key(origin) not in allowed_origins:
+            logging.getLogger(__name__).warning(
+                "Rejected form origin %r; configured origin %r; request base %r",
+                origin, config.PUBLIC_URL, str(request.base_url),
+            )
+            raise HTTPException(403, "The request origin is not permitted.")
 
 
 def template(request, name, user=None, **values):
@@ -133,6 +167,20 @@ def app_factory(runtime=None):
     app.state.templates.env.filters["moment"] = timestamp
     limits = {}
     limit_lock = Lock()
+    shipment_results = {}
+    shipment_results_lock = Lock()
+
+    def save_shipment_result(user_id, result):
+        created = monotonic()
+        with shipment_results_lock:
+            for key, (owner, expires, _) in list(shipment_results.items()):
+                if expires <= created:
+                    del shipment_results[key]
+            while len(shipment_results) >= SHIPMENT_RESULT_LIMIT:
+                del shipment_results[next(iter(shipment_results))]
+            token = secrets.token_urlsafe(24)
+            shipment_results[token] = (user_id, created + SHIPMENT_RESULT_TTL, result)
+        return token
 
     @app.middleware("http")
     async def privacy_headers(request, call_next):
@@ -267,10 +315,14 @@ def app_factory(runtime=None):
         job = rt.shipments.jobs.get(ticket["job"])
         verified = bool(job and link and job.owner and job.owner == ticket["party"] == link["party"])
         answer = rt.shipments.analyze(job) if verified else None
+        reason = ticket["reason"]
+        if reason == "The sender must be verified before shipment details can be shared.":
+            reason = "No verified customer is linked to this chat. Shipment-specific replies are disabled."
         with rt.knowledge_lock:
             knowledge = rt.knowledge.ask(f"{job.direction} {answer['description']} {'demurrage detention' if ticket['intent'] == 'charges' else ''}", job.direction) if answer else None
             charge_citations = rt.knowledge.charge_citations() if answer else []
         return template(request, "ticket.html", user, ticket=ticket, events=events, reviewers=reviewers,
+                        reason=reason,
                         message=rt.store.unlock(ticket["message"]), draft=rt.store.unlock(ticket["draft"]) if verified else None,
                         draft_sources=json.loads(rt.store.unlock(ticket["evidence"])) if verified and ticket["evidence"] else [],
                         revisions=[(row["moment"], row["name"], rt.store.unlock(row["original"]), rt.store.unlock(row["approved"]))
@@ -356,15 +408,30 @@ def app_factory(runtime=None):
         with rt.store.open(write=True) as db:
             audit(db, user["id"], "shipment_lookup", detail="unique match" if len(hits) == 1 else "ambiguous or missing")
         if len(hits) != 1:
-            return template(request, "shipment.html", user,
-                            error="Several jobs match. Use a unique job number." if hits else "No shipment matched that reference.")
-        job = rt.shipments.jobs[next(iter(hits))]
-        selected = {clean(m[0]) for m in CONTAINER.finditer(reference)}
-        result = rt.shipments.analyze(job, selected)
-        with rt.knowledge_lock:
-            charge_citations = rt.knowledge.charge_citations()
-        return template(request, "shipment.html", user, answer=result, cause_labels=CAUSES,
-                        owner=rt.shipments.customers.get(job.owner), charge_citations=charge_citations)
+            result = {"error": "Several jobs match. Use a unique job number." if hits
+                      else "No shipment matched that reference."}
+        else:
+            job = rt.shipments.jobs[next(iter(hits))]
+            selected = {clean(m[0]) for m in CONTAINER.finditer(reference)}
+            result = {"answer": rt.shipments.analyze(job, selected),
+                      "owner": rt.shipments.customers.get(job.owner), "cause_labels": CAUSES}
+            with rt.knowledge_lock:
+                result["charge_citations"] = rt.knowledge.charge_citations()
+        token = save_shipment_result(user["id"], result)
+        return RedirectResponse(f"/shipments/search/{token}", status_code=303)
+
+    @app.get("/shipments/search/{token}")
+    def shipment_search_result(request: Request, token: str):
+        user = get_user(request, REVIEWER_ROLES)
+        if not SHIPMENT_RESULT_ID.fullmatch(token):
+            raise HTTPException(404, "Shipment search is unavailable. Search again.")
+        with shipment_results_lock:
+            saved = shipment_results.get(token)
+            if not saved or saved[0] != user["id"] or saved[1] <= monotonic():
+                shipment_results.pop(token, None)
+                raise HTTPException(404, "Shipment search expired. Search again.")
+            result = saved[2]
+        return template(request, "shipment.html", user, **result)
 
     @app.get("/assistant")
     def assistant_page(request: Request):
@@ -602,4 +669,3 @@ def publish_procedure(rt, actor, code, version, contents):
 
 
 app = app_factory()
-

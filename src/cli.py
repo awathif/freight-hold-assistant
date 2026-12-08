@@ -1,7 +1,12 @@
 """Local setup, source verification and individual deletion tools."""
 import argparse
+from datetime import datetime, timezone
+from decimal import Decimal
 from getpass import getpass
 import re
+from urllib.parse import urlsplit
+
+import httpx
 
 from . import config
 from .app import build_runtime
@@ -15,13 +20,53 @@ def main():
     commands.add_parser("bootstrap-admin", help="Create the first local admin using an interactive password")
     commands.add_parser("inspect-sources", help="Build the caches and report masked source counts")
     commands.add_parser("link-simulator-contacts", help="Link the pre-validated local simulator contacts")
+    commands.add_parser("telegram-test-chat-id", help="Read the latest private chat ID for your Telegram test bot")
     commands.add_parser("retention", help="Apply ticket, session and audit retention")
     commands.add_parser("purge-ticket", help="Delete a resolved ticket from active workflow storage")
+    commands.add_parser("ai-costs", help="Report recorded AI draft token usage and estimated costs")
     args = parser.parse_args()
     state = config.STATE / "telegram-synthetic" if config.overseas_demo() else config.STATE
+    if args.command == "telegram-test-chat-id":
+        if config.BOT_BASE != "https://api.telegram.org":
+            parser.error("Set TELEGRAM_API_BASE=https://api.telegram.org in .env first.")
+        if not re.fullmatch(r"[A-Za-z0-9:_-]{1,150}", config.TOKEN):
+            parser.error("Set a valid TELEGRAM_BOT_TOKEN in the private .env file.")
+        client = httpx.Client(trust_env=False, timeout=httpx.Timeout(10, connect=5), follow_redirects=False)
+        try:
+            response = client.post(
+                f"{config.BOT_BASE}/bot{config.TOKEN}/getUpdates",
+                json={"limit": 25, "timeout": 0, "allowed_updates": ["message"]},
+            )
+        except httpx.HTTPError:
+            parser.error("Telegram API request failed; check network access and the bot token.")
+        finally:
+            client.close()
+        if response.status_code >= 400 or response.is_redirect:
+            parser.error(f"Telegram returned HTTP {response.status_code}; check the bot token and try again.")
+        try:
+            data = response.json()
+        except ValueError:
+            parser.error("Telegram returned an invalid response.")
+        updates = data.get("result") if isinstance(data, dict) and data.get("ok") is True else None
+        if not isinstance(updates, list):
+            parser.error("Telegram did not return updates; check the bot token and try again.")
+        chat_id = None
+        for update in reversed(updates):
+            message = update.get("message") if isinstance(update, dict) else None
+            chat = message.get("chat") if isinstance(message, dict) else None
+            candidate = chat.get("id") if isinstance(chat, dict) and chat.get("type") == "private" else None
+            if type(candidate) is int and candidate > 0:
+                chat_id = candidate
+                break
+        if chat_id is None:
+            parser.error("No private message found. Send /start to your bot, stop the app, and retry.")
+        print(chat_id)
+        return
     if args.command in {"inspect-sources", "link-simulator-contacts"}:
-        if args.command == "link-simulator-contacts" and config.overseas_demo():
-            parser.error("Simulator contacts are available only in local mode.")
+        if args.command == "link-simulator-contacts":
+            local_bot = config.local_host(urlsplit(config.BOT_BASE).hostname or "")
+            if config.overseas_demo() or config.PERSONAL_TELEGRAM_TEST or not local_bot:
+                parser.error("Simulator contacts can be imported only when using the local Telegram simulator.")
         runtime = build_runtime()
         try:
             if args.command == "inspect-sources":
@@ -49,7 +94,31 @@ def main():
             runtime.close()
         return
     store = Store(state)
-    if args.command == "bootstrap-admin":
+    if args.command == "ai-costs":
+        with store.open() as db:
+            usage = db.execute("""SELECT moment,model,input_tokens,output_tokens,input_cost_usd,output_cost_usd
+                FROM ai_usage ORDER BY moment,model""").fetchall()
+        totals = {}
+        for row in usage:
+            month = datetime.fromtimestamp(row["moment"], timezone.utc).strftime("%Y-%m")
+            bucket = totals.setdefault((month, row["model"]), {
+                "input_tokens": 0, "output_tokens": 0,
+                "input_cost": Decimal(0), "output_cost": Decimal(0),
+            })
+            bucket["input_tokens"] += row["input_tokens"]
+            bucket["output_tokens"] += row["output_tokens"]
+            bucket["input_cost"] += Decimal(row["input_cost_usd"])
+            bucket["output_cost"] += Decimal(row["output_cost_usd"])
+        if not totals:
+            print("No AI draft usage recorded.")
+        else:
+            print("Month (UTC)  Model           Input tokens  Output tokens  Input USD       Output USD      Total USD")
+            for (month, model), row in sorted(totals.items()):
+                input_cost = row["input_cost"]
+                output_cost = row["output_cost"]
+                print(f"{month:<12} {model:<15} {row['input_tokens']:>12} {row['output_tokens']:>14} "
+                      f"{input_cost:>14.10f} {output_cost:>14.10f} {input_cost + output_cost:>14.10f}")
+    elif args.command == "bootstrap-admin":
         username = input("Admin username: ").strip()
         address = input("Staff email: ").strip()
         secret = getpass("Password (12+ characters): ")
@@ -84,4 +153,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

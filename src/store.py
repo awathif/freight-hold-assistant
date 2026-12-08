@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS tickets (
  chat_key TEXT NOT NULL, chat BLOB NOT NULL, message BLOB, party TEXT, job TEXT, intent TEXT,
  reason TEXT, draft BLOB, approved BLOB, approver INTEGER REFERENCES users(id), approved_at REAL,
  sent_at REAL, reminder TEXT, reminder_at REAL, sending_at REAL, evidence BLOB,
- rev INTEGER NOT NULL DEFAULT 0
+ rev INTEGER NOT NULL DEFAULT 0, ai_generated INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS audit (
  id INTEGER PRIMARY KEY, moment REAL NOT NULL, actor INTEGER REFERENCES users(id),
@@ -46,8 +46,15 @@ CREATE TABLE IF NOT EXISTS reply_revisions (
 CREATE TABLE IF NOT EXISTS procedures (
  code TEXT PRIMARY KEY, version INTEGER NOT NULL, filename TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ai_usage (
+ id INTEGER PRIMARY KEY, moment REAL NOT NULL, model TEXT NOT NULL, prompt_version TEXT NOT NULL,
+ input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
+ input_price_usd_per_million TEXT NOT NULL, output_price_usd_per_million TEXT NOT NULL,
+ input_cost_usd TEXT NOT NULL, output_cost_usd TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS tickets_queue ON tickets(status, pending, reviewer);
 CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires);
+CREATE INDEX IF NOT EXISTS ai_usage_moment ON ai_usage(moment);
 """
 
 
@@ -88,6 +95,9 @@ class Store:
         with self.open() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(tickets)")}
+            if "ai_generated" not in columns:
+                db.execute("ALTER TABLE tickets ADD COLUMN ai_generated INTEGER NOT NULL DEFAULT 0")
 
     @contextmanager
     def open(self, write=False):
@@ -189,4 +199,3 @@ def select_ticket(db, ticket, user):
     return db.execute(f"SELECT t.*,u.name AS reviewer_name,a.name AS approver_name FROM tickets t "
                       f"LEFT JOIN users u ON t.reviewer=u.id LEFT JOIN users a ON t.approver=a.id "
                       f"WHERE t.id=? AND {where}", [ticket, *params]).fetchone()
-

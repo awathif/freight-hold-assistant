@@ -2,35 +2,45 @@
 
 Selat Bestari Logistics staff use one workspace to investigate an import or export hold, explain charges and review customer responses. Operations executives look up shipments and handle their assigned tickets. Supervisors see the whole queue and can reassign and resolve it. Administrators manage local accounts, verified Telegram mappings and procedure versions. Reviewers make the final wording and delivery decision. The application treats the legacy system as a read-only file source.
 
+Shipment searches submit references in a POST body and redirect to a GET page identified by a random, short-lived token. The result cache is in process memory, scoped to the authenticated staff account, and bounded to 128 results with a 30-minute lifetime. The URL and browser history contain no shipment reference. Responses use `no-store` and `no-referrer`; run Uvicorn with access logging disabled as shown in the README. Keep the single-process deployment requirement so the temporary result cache remains available.
+
 ```mermaid
 flowchart LR
   subgraph Restricted["Restricted local workstation"]
-    A["Legacy exports, emails, PDFs and Excel"] --> P["Export parser and local OCR"]
-    B["Procedures and closed cases"] --> P
-    P --> E["Shipment evidence and tariff calculator"]
-    P --> G["Privacy gateway · approved concepts only"]
-    G --> R["Concept retrieval and cited text generation"]
-    T["Durable ticket queue"] --> O["Shipment ownership check"]
-    O --> E
-    E --> D["Draft policy"]
-    R --> D
-    D --> T
-    E --> W["Staff workspace"]
-    R --> W
-    T --> W
-    W --> H{"Staff approves wording"}
-    H --> S["Durable approved delivery"]
-    S --> C["Ownership and reviewer check"]
-    T --> M["Reminder worker"]
+    LEGACY["Legacy exports, emails, PDFs and Excel"] --> PARSER["Export parser and local OCR"]
+    PROCEDURES["Procedures and closed cases"] --> PARSER
+    PARSER --> EVIDENCE["Shipment evidence and tariff calculator"]
+    PARSER --> GATEWAY["Privacy gateway · approved concepts only"]
+    GATEWAY --> RETRIEVAL["Concept retrieval and cited text generation"]
+    QUEUE["Durable ticket queue"] --> OWNER["Shipment ownership check"]
+    OWNER --> EVIDENCE
+    EVIDENCE --> POLICY["Local eligibility and evidence policy"]
+    RETRIEVAL --> POLICY
+    POLICY --> CATEGORY["Fixed broad issue category"]
+    CATEGORY --> OPENAI
+    OPENAI --> VALIDATION["Local output safety checks"]
+    VALIDATION --> QUEUE
+    EVIDENCE --> WORKSPACE["Staff workspace"]
+    RETRIEVAL --> WORKSPACE
+    QUEUE --> WORKSPACE
+    WORKSPACE --> APPROVAL{"Staff approves wording"}
+    APPROVAL --> DELIVERY["Durable approved delivery"]
+    DELIVERY --> CHECK["Ownership and reviewer check"]
+    QUEUE --> REMINDER["Reminder worker"]
   end
-  subgraph Simulator["Local simulator"]
-    Z["Telegram intake and customer reply"]
-    N["Captured SMTP mailbox"]
+  subgraph Provider["External text-generation service"]
+    OPENAI["OpenAI Responses API · fixed category only"]
   end
-  Z --> T
-  C --> Z
-  M --> N
+  subgraph Messaging["Telegram transport"]
+    TELEGRAM["Local simulator or allowlisted personal test chat"]
+    SMTP["Captured SMTP mailbox"]
+  end
+  TELEGRAM --> QUEUE
+  CHECK --> TELEGRAM
+  REMINDER --> SMTP
 ```
+
+The OpenAI call receives only one of three fixed categories and static instructions. Original customer text, identities, shipment references, source records and amounts remain local. For a verified shipment-status inquiry, a warm model-written opening is combined after the API call with a locally prepared cause sentence and customer-readable source reference. If drafting is not configured or output validation fails, the ticket is sent to manual review. Live Telegram testing is restricted to one explicitly configured private test chat; this allowlist does not verify customer identity and no customer contacts are bulk-linked. This is not a production mode.
 
 ## Shipment and case evidence
 
@@ -45,4 +55,3 @@ flowchart LR
 ## Delegation to software and people
 
 OCR reads document images locally. The semantic retriever recognizes multilingual freight phrases and ranks projected concept vectors by weighted cosine similarity. The drafting harness validates intent, evidence and citations, then chooses reviewed wording. Plain code owns settlement arithmetic, source linking, access control, ticket transitions and message delivery. People confirm OCR, verify identity, resolve contradictory records, decide responsibility, redraft as needed and approve the actual reply.
-

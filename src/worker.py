@@ -1,3 +1,4 @@
+from dataclasses import replace
 from email.message import EmailMessage
 import json
 import logging
@@ -9,6 +10,7 @@ from threading import Event, Lock, Thread
 import httpx
 
 from . import config
+from .ai_drafting import DraftGenerationError, PROMPT_VERSION, configured_drafter
 from .harness import draft_reply
 from .store import audit, now
 
@@ -20,10 +22,11 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 class Runtime:
-    def __init__(self, store, shipments, knowledge):
+    def __init__(self, store, shipments, knowledge, drafter=None):
         self.store = store
         self.shipments = shipments
         self.knowledge = knowledge
+        self.drafter = drafter or configured_drafter()
         self.stop = Event()
         self.knowledge_lock = Lock()
         self.worker = None
@@ -40,6 +43,7 @@ class Runtime:
         if self.worker:
             self.worker.join(12)
         self.telegram.close()
+        self.drafter.close()
 
     def ingest(self, updates, advance=True):
         db_path = self.store
@@ -68,11 +72,18 @@ class Runtime:
                 chat_id = chat.get("id")
                 if chat.get("type") != "private" or not isinstance(text, str) or not text.strip() or type(chat_id) is not int:
                     continue
+                if config.personal_telegram_test() and str(chat_id) != config.TELEGRAM_TEST_CHAT_ID:
+                    continue
+                stored_update_id = update_id
+                if config.personal_telegram_test():
+                    source_update = f"{config.BOT_BASE}\x00{config.TOKEN}\x00{update_id}"
+                    stored_update_id = int(db_path.chat_key(source_update)[-16:], 16) & (2**63 - 1)
                 key = db_path.chat_key(chat_id)
                 ticket = secrets.token_hex(8)
                 t = now()
                 inserted = db.execute("""INSERT OR IGNORE INTO tickets(id,update_id,status,created,updated,chat_key,chat,message)
-                    VALUES (?,?,'New',?,?,?,?,?)""", (ticket, update_id, t, t, key, db_path.lock(str(chat_id)), db_path.lock(text[:4096])))
+                    VALUES (?,?,'New',?,?,?,?,?)""",
+                    (ticket, stored_update_id, t, t, key, db_path.lock(str(chat_id)), db_path.lock(text[:4096])))
                 if inserted.rowcount:
                     audit(db, None, "telegram_received", ticket)
             if advance:
@@ -89,15 +100,39 @@ class Runtime:
                 return False
             link = db.execute("SELECT party FROM links WHERE chat_key=?", (ticket["chat_key"],)).fetchone()
         owner = link["party"] if link else None
+        generated = None
+        usage = None
         try:
             with self.knowledge_lock:
                 result = draft_reply(store.unlock(ticket["message"]), owner, self.shipments, self.knowledge)
             reason = result.reason
+            if result.ai_category:
+                generated = self.drafter.draft(result.ai_category)
+                if result.customer_summary:
+                    generated = replace(
+                        generated,
+                        text=(
+                            f"{generated.text.rstrip('.!?')}. {result.customer_summary} "
+                            "Our operations team can review any further details with you through your verified channel."
+                        ),
+                    )
+                usage = generated
+        except DraftGenerationError as error:
+            reason = str(error)
+            usage = error.usage
         except (ArithmeticError, ValueError, RuntimeError):
             result = None
             reason = "The analysis could not be completed. Review the source records before replying."
         with store.open(write=True) as db:
             link = db.execute("SELECT party FROM links WHERE chat_key=?", (ticket["chat_key"],)).fetchone()
+            if usage:
+                db.execute("""INSERT INTO ai_usage(
+                    moment,model,prompt_version,input_tokens,output_tokens,
+                    input_price_usd_per_million,output_price_usd_per_million,input_cost_usd,output_cost_usd
+                ) VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (now(), usage.model, PROMPT_VERSION, usage.input_tokens, usage.output_tokens,
+                     str(usage.input_price), str(usage.output_price),
+                     str(usage.input_cost), str(usage.output_cost)))
             if (link["party"] if link else None) != owner:
                 return True
             reviewer = db.execute("""SELECT u.id, COUNT(t.id) AS open_count FROM users u
@@ -106,13 +141,13 @@ class Runtime:
             if not reviewer:
                 reviewer = db.execute("SELECT id FROM users WHERE role='supervisor' AND enabled=1 ORDER BY id LIMIT 1").fetchone()
             at = now()
-            draft = result.draft if result else None
+            draft = generated.text if generated else None
             status = "Pending review" if draft else "Manual reply needed"
-            changed = db.execute("""UPDATE tickets SET status=?,pending=?,updated=?,reviewer=COALESCE(reviewer,?),party=?,job=?,intent=?,reason=?,draft=?,evidence=?,rev=rev+1
+            changed = db.execute("""UPDATE tickets SET status=?,pending=?,updated=?,reviewer=COALESCE(reviewer,?),party=?,job=?,intent=?,reason=?,draft=?,evidence=?,ai_generated=?,rev=rev+1
                 WHERE id=? AND status='New'""",
                 (status, at if draft else None, at, reviewer["id"] if reviewer else None, owner if result and result.job else None,
                  result.job if result else None, result.intent if result else "manual", reason, store.lock(draft),
-                 store.lock(json.dumps(result.citations)) if result else None, ticket["id"]))
+                 store.lock(json.dumps(result.citations)) if result else None, int(bool(generated)), ticket["id"]))
             if changed.rowcount:
                 audit(db, None, "draft_generated" if draft else "manual_required", ticket["id"], result.version if result else None)
         return True
@@ -135,6 +170,12 @@ class Runtime:
         if not config.bot_enabled() or now() < self.poll_after:
             return
         with self.store.open(write=True) as db:
+            source_key = self.store.chat_key(f"{config.BOT_BASE}\x00{config.TOKEN}")
+            source = db.execute("SELECT value FROM settings WHERE key='telegram_source'").fetchone()
+            if not source or source[0] != source_key:
+                db.execute("DELETE FROM settings WHERE key IN ('telegram_offset','telegram_last_update')")
+                db.execute("""INSERT INTO settings VALUES ('telegram_source',?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (source_key,))
             row = db.execute("SELECT value FROM settings WHERE key='telegram_offset'").fetchone()
             last = db.execute("SELECT value FROM settings WHERE key='telegram_last_update'").fetchone()
             # Telegram can select a new update ID sequence after a week of inactivity.
@@ -158,8 +199,14 @@ class Runtime:
         store = self.store
         with store.open(write=True) as db:
             at = now()
-            ticket = db.execute("""SELECT * FROM tickets WHERE status='Approved'
-                AND (sending_at IS NULL OR sending_at<?) ORDER BY approved_at LIMIT 1""", (at - 45,)).fetchone()
+            query = """SELECT * FROM tickets WHERE status='Approved'
+                AND (sending_at IS NULL OR sending_at<?)"""
+            params = [at - 45]
+            if config.personal_telegram_test():
+                query += " AND chat_key=?"
+                params.append(store.chat_key(config.TELEGRAM_TEST_CHAT_ID))
+            query += " ORDER BY approved_at LIMIT 1"
+            ticket = db.execute(query, params).fetchone()
             if not ticket:
                 return False
             tid = ticket["id"]
@@ -172,7 +219,11 @@ class Runtime:
             link = db.execute("SELECT party FROM links WHERE chat_key=?", (row["chat_key"],)).fetchone()
             job = self.shipments.jobs.get(row["job"])
             text = store.unlock(row["approved"])
-            can_send = (person and person["enabled"] and person["role"] in {"supervisor", "operations"} and
+            test_chat_allowed = (
+                not config.personal_telegram_test()
+                or store.unlock(row["chat"]) == config.TELEGRAM_TEST_CHAT_ID
+            )
+            can_send = (test_chat_allowed and person and person["enabled"] and person["role"] in {"supervisor", "operations"} and
                         ((job and link and job.owner and job.owner == row["party"] == link["party"]) or
                          (not row["job"] and text == GENERIC_REPLY)))
             if config.overseas_demo():
@@ -270,4 +321,3 @@ class Runtime:
 
 def role_can_approve(user, ticket):
     return user["role"] == "supervisor" or (user["role"] == "operations" and ticket["reviewer"] == user["id"])
-

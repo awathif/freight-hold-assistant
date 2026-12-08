@@ -11,9 +11,10 @@ Customers and sales staff keep asking questions like "Why is my container held, 
 ## What it does
 
 - Shipment retrieval finds the strongest supported explanation, shows a timeline, compares documents and calculates D&D in code.
-- The staff assistant uses current procedures and historical cases with page citations. It also answers ticket-status questions scoped to the staff role.
+- Shipment searches use a POST-redirect-GET flow. Results are held briefly in memory under an opaque, staff-bound token, so job, B/L and container references are not placed in result URLs or browser history.
+- The staff assistant uses current procedures and historical cases with page citations. It also answers ticket-status questions scoped to the staff role. Ticket replies can use an optional OpenAI API draft; only a fixed, broad issue category is sent, and a reviewer must approve the result.
 - The Telegram workflow creates tickets, drafts supported replies for human review and sends only approved replies to eligible chats. Overdue reminders use a configurable threshold.
-- Production deployment, a live BotFather run and GitHub publication are pending. The local workflow has been verified with simulated transport.
+- Production deployment and GitHub publication are pending. The local workflow has been verified with simulated transport; personal-chat-only live Telegram testing is available.
 
 ## Demo video
 <video src="docs/demo.mp4" controls preload="metadata" width="900"></video>
@@ -35,6 +36,8 @@ Copy-Item .env.example .env
 .\.venv\Scripts\python.exe -m uvicorn src.app:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
+AI ticket drafting is optional. To enable it, add `OPENAI_API_KEY` to the private `.env` file. The default model is `gpt-4o-mini`; set `OPENAI_MODEL` and the input/output USD-per-million-token rates there if you change models. The API receives only a fixed category such as `shipment_status`, `charges_inquiry` or `document_review`, never the customer message, customer identity, shipment identifiers, source documents or amounts. For a verified, evidence-supported shipment-status inquiry, the app combines a warm AI-written opening with a locally prepared sentence describing the likely cause and customer-readable source reference; shipment details are not sent to OpenAI. A reviewer must verify and approve the complete reply. Without a key, eligible requests go to manual review rather than receiving a non-AI draft. Never commit `.env` or share the API key.
+
 1. Keep the supplied data in the adjacent `legacy system` folder, or point `LEGACY_DIR` to it. First import runs local OCR. Allow several minutes with Tesseract and potentially tens of minutes with RapidOCR on a CPU. The encrypted cache speeds up subsequent starts. Run `inspect-sources` again after replacing exports, then restart the app.
 2. Open [http://127.0.0.1:8000](http://127.0.0.1:8000). Sign in as the bootstrap admin and create an operations account and a supervisor account with staff email addresses. The app starts without default passwords.
 3. To use the supplied simulator, start the legacy test tools using the legacy system README. Set `TELEGRAM_BOT_TOKEN` in the private `.env` to a simulator token string and keep `TELEGRAM_API_BASE=http://127.0.0.1:8082`. The app polls Telegram and uses the local SMTP capture port 1026. Shipment and assistant screens also work with the token blank.
@@ -45,7 +48,30 @@ Use a single Uvicorn process. Keep `.env`, the local exports, and `.private` off
 
 RapidOCR works offline after dependency installation. For a faster CPU import, put the official English Tesseract weights in the ignored `.tessdata` folder, or set `TESSDATA_DIR` to an approved language-data directory. The PDF reader then uses its integrated Tesseract engine. The tested weight has SHA-256 `7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2`. [Official English weights](https://github.com/tesseract-ocr/tessdata_fast/blob/4.1.0/eng.traineddata)
 
-To demonstrate a BotFather bot with a test account, use an isolated deployment and set `TELEGRAM_API_BASE=https://api.telegram.org`, `TELEGRAM_SYNTHETIC_DEMO=1`, and your own bot token in `.env`. Run bootstrap for that isolated state, create a reviewer, and link your verified private chat to the demo customer. Send “Why did EX269999 miss the vessel?” Only the fixed approved demo notice can leave the application. Use your own test account and made-up content.
+### Test with your own Telegram bot
+
+You can use the current local workflow database and source files; do not set `STATE_DIR` or `TELEGRAM_SYNTHETIC_DEMO=1` for this option. Personal test mode uses the normal `STATE_DIR` (default `.private`), not the separate `.private/telegram-synthetic` store. This is a test mode, not a production configuration. The app accepts updates only from the one configured private test chat and will send approved replies only back to that chat. It does not import or automatically link customer chats. Use made-up messages and do not test with real customer data unless your organization has approved that use.
+
+1. In Telegram, open **@BotFather**, send `/newbot`, follow its prompts and copy the token into `TELEGRAM_BOT_TOKEN` in your private `.env`. Never share or commit the token.
+2. Open your new bot and send `/start`. Stop the app, then from this project folder run this command to obtain the latest private chat ID from the bot's pending updates. It prints the ID only; it does not print the token or message:
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m src.cli telegram-test-chat-id
+   ```
+
+3. In the existing `.env`, set these values locally, using the ID from the previous step. Keep your existing state path and other settings unchanged:
+
+   ```dotenv
+   APP_URL=http://127.0.0.1:8000
+   TELEGRAM_API_BASE=https://api.telegram.org
+   TELEGRAM_SYNTHETIC_DEMO=0
+   TELEGRAM_PERSONAL_TEST=1
+   TELEGRAM_TEST_CHAT_ID=your-private-chat-id
+   ```
+
+4. Restart Uvicorn and send a made-up test question to your bot. Review the ticket at `http://127.0.0.1:8000`; the app will never send replies to other chats while personal test mode is enabled. The test chat allowlist is not a customer identity check. To exercise shipment-linked drafts, an administrator must manually verify and link only your own test chat to an authorized test customer in Administration. Existing customer links are left unchanged. Do not bulk-link the contact CSV to a live bot; those mappings are for the supplied local simulator.
+
+Do not use this option for customer service or production traffic. Telegram is an external service. Before handling real customer messages or sending customer-specific details, the controller must complete the privacy, legal, transfer and security reviews described in the [privacy note](docs/privacy.md).
 
 ## Example
 In the synthetic demo, “Why did EX269999 miss the vessel?” produces a draft based on a dated carrier notice about a missed cut-off. The reviewer opens the notice, sees the current export cut-off procedure and approves an edit. An unverified sender asking the same question goes to manual triage and gets no shipment details.
@@ -58,13 +84,13 @@ In the synthetic demo, “Why did EX269999 miss the vessel?” produces a draft 
 | Supervisor | All tickets and overdue drafts, review and delivery history, approval, reassignment and closure |
 | Administrator | Staff accounts and roles, verified chat linking, and procedure publication |
 
-The staff assistant searches procedures and closed cases by concept and links every generated claim to its source page. It also answers scoped ticket-status questions. Shipment lookup shows the strongest supported explanation, competing evidence, a dated timeline and cited original records. A separate code calculation itemizes tariff days and compares them with posted charges. A case entry can explain how a problem was handled in the past.
+The staff assistant searches procedures and closed cases by concept and links every generated claim to its source page. It also answers scoped ticket-status questions. Shipment lookup shows the strongest supported explanation, competing evidence, a dated timeline and cited original records. A separate code calculation itemizes tariff days and compares them with posted charges. A case entry can explain how a problem was handled in the past. Optional ticket wording is generated by OpenAI from a broad category only; the original message and local evidence stay on the workstation. Reviewers see an AI-generated notice and must approve or edit the reply.
 
 ## Procedures, cases and citations
 Semantic retrieval was first on 19 of 20 procedure questions. Literal keyword search was first on 9. For the six historical-case questions, semantic retrieval hit the reference set in the first three results six times and keyword search once. [Evaluation and limits](docs/evaluation.md)
 
 ## Privacy and PDPA
-The semantic index excludes names, identity numbers, chat identifiers, raw OCR and images. The leak tests found zero projected or outbound leaks from four synthetic identifiers. Real Telegram is restricted to an isolated synthetic demonstration. [Privacy design note and DPIA](docs/privacy.md)
+The semantic index excludes names, identity numbers, chat identifiers, raw OCR and images. The leak tests found zero projected or outbound leaks from four synthetic identifiers. Live Telegram test mode is restricted to one explicitly configured private chat; it is not approved for real customer traffic. [Privacy design note and DPIA](docs/privacy.md)
 
 ## Security, load and AI harness
 Review approvals and edits are audited. Durable queue records prevent replay of processed updates and flag a delivery with an unknown outcome for supervisor reconciliation. [Security, load and harness](docs/security-load-harness.md)
@@ -73,13 +99,13 @@ Review approvals and edits are audited. Durable queue records prevent replay of 
 The planning estimate is 9.0 minutes before and about 1.8 minutes after for a straightforward case, including estimated staff review. The software path was measured independently in the prototype. [Time study](docs/cost-and-time.md)
 
 ## Cost estimate
-Local OCR and retrieval add zero model API cost. The cost note separates compute and review assumptions. [Cost estimate](docs/cost-and-time.md)
+Local OCR and retrieval add zero model API cost. Optional ticket-reply drafting uses token-priced OpenAI API calls; the local CLI reports recorded input/output usage and cost estimates. [Cost estimate](docs/cost-and-time.md)
 
 ## Evaluation
-The supplied-corpus run linked 279 text pages and 45 of 221 scanned pages. The workflow and privacy tests cover recipient checks, review edits, OCR rotation, reminders after restart and delivery timeouts. [Masked results](logs/masked-evaluation.json)
+The 8 December 2026 supplied-corpus run linked 279 text pages and 152 of 221 scanned pages. The workflow and privacy tests cover recipient checks, review edits, OCR rotation, reminders after restart and delivery timeouts. [Masked results](logs/masked-evaluation.json) · [Evaluation method and limits](docs/evaluation.md)
 
 ## Assumptions, risks and limits
-Ask a reviewer to verify conflicting source records, OCR discrepancies, provisional movement end dates and unallocated LCL charges against the original evidence. The separate live simulator check remains pending after the local Docker engine returned HTTP 500.
+Ask a reviewer to verify conflicting source records, OCR discrepancies, provisional movement end dates and unallocated LCL charges against the original evidence. The evaluation uses mocked external services and does not validate live OpenAI or Telegram delivery; run a separate synthetic interoperability check in the allowlisted personal Telegram test mode.
 
 ## Improvement plan
 
@@ -91,7 +117,7 @@ Before live deployment, budget a separate security and privacy review for restri
 
 ## AI assistance
 
-Codex and Copilot assisted with implementation, tests and documentation. The prototype uses local OCR and a constrained semantic retrieval and drafting pipeline.
+The prototype uses local OCR and constrained semantic retrieval. Optional OpenAI ticket-reply drafting uses only a fixed broad issue category and requires human review. See the [prompt and data boundary](prompts/freight-concepts-v1.md) and [cost reporting](docs/cost-and-time.md). Codex and Copilot assisted with implementation, tests and documentation.
 
 ## License
 
@@ -100,10 +126,10 @@ The authored source uses MIT terms. Dependencies retain their own terms. Review 
 ## Verification
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.evaluate --corpus
+.\.venv\Scripts\python.exe -m src.evaluate --corpus --write
 ```
 
-The workflow harness uses made-up data and simulated transport. The corpus checks read the supplied exports locally and report aggregates. See [evaluation](docs/evaluation.md), the [masked run](logs/masked-evaluation.json) and [cost and time saved](docs/cost-and-time.md).
+The workflow harness uses made-up data and simulated transport. The corpus checks read the supplied exports locally and report aggregates. `--write` refreshes the sole masked file in `logs/`. See [evaluation](docs/evaluation.md), the [masked run](logs/masked-evaluation.json) and [cost and time saved](docs/cost-and-time.md).
 
 ## Design and deployment decisions
 

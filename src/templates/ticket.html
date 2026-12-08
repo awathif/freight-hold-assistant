@@ -15,11 +15,12 @@
     {% if ticket.approved_at %}<div><dt>Approved</dt><dd>{{ticket.approver_name}} · {{ticket.approved_at|moment}}</dd></div>{% endif %}
     {% if ticket.sent_at %}<div><dt>Sent</dt><dd>{{ticket.sent_at|moment}}</dd></div>{% endif %}
   </dl>
-  {% if ticket.reason %}<p class="alert">{{ ticket.reason }}</p>{% endif %}
+  {% if reason %}<p class="alert">{{ reason }}</p>{% endif %}
 </section>
 <section class="panel">
   <h2>Reply review</h2>
-  {% if draft %}<details><summary>Original proposed reply</summary><p class="message">{{ draft }}</p></details>{% endif %}
+  {% if ticket.ai_generated %}<p class="alert"><strong>AI-assisted draft.</strong> OpenAI generated the customer-service opening from a broad issue category only. The cause summary and reference were assembled locally from verified shipment records; those details were not sent to OpenAI. Review and edit every reply before approval.</p>{% endif %}
+  {% if draft %}<details><summary>Original proposed reply{% if ticket.ai_generated %} · AI-generated{% endif %}</summary><p class="message">{{ draft }}</p></details>{% endif %}
   {% if approved %}<p class="message">{{ approved }}</p>{% endif %}
   {% if ticket.status in ['Sending','Approved'] %}<p class="muted">The delivery worker will recheck the recipient before sending.</p>{% endif %}
   {% if ticket.status == 'Delivery uncertain' %}<p class="alert">Check the Telegram conversation before resolving this ticket. The worker will avoid another send.</p>{% endif %}
@@ -65,4 +66,3 @@
   {% endfor %}
 </section>
 {% endblock %}
-
