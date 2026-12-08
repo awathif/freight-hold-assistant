@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Freight Hold Assistant{% endblock %}</title>
+<link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
+<script src="{{ url_for('static', path='/app.js') }}" defer></script>
+</head>
+<body>
+{% if user %}
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="/"><span class="mark" aria-hidden="true">FH</span><span>Freight Hold Assistant</span></a>
+    <nav aria-label="Main navigation">
+      {% if user.role == 'admin' %}<a href="/admin">Administration</a>
+      {% else %}<a href="/">Review queue</a><a href="/shipments">Shipments</a><a href="/assistant">Staff assistant</a><a href="/?view=pending">Drafts <span class="nav-count" data-pending aria-live="polite">{{ count if count is defined else '—' }}</span></a>{% endif %}
+    </nav>
+    <div class="account"><span>{{ user.name }} <small>{{ {'operations':'Operations executive','supervisor':'Supervisor','admin':'Administrator'}[user.role] }}</small></span>
+      <form action="/sign-out" method="post"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="quiet">Sign out</button></form>
+    </div>
+  </div>
+</header>
+{% endif %}
+<main id="main" class="{% if not user %}guest{% endif %}">{% block content %}{% endblock %}</main>
+</body>
+</html>
+

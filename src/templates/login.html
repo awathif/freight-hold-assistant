@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% block title %}Staff sign-in · Freight Hold Assistant{% endblock %}
+{% block content %}
+<section class="login panel">
+  <div class="mark">FH</div>
+  <h1>Freight Hold Assistant</h1>
+  <p class="muted">Selat Bestari Logistics · Staff workspace</p>
+  <form method="post" class="stack">
+    <input type="hidden" name="seed" value="{{ seed }}">
+    {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+    <label>Username <input name="username" autocomplete="username" maxlength="40" required autofocus></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" maxlength="200" required></label>
+    <button>Sign in</button>
+  </form>
+</section>
+{% endblock %}
+

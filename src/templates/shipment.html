@@ -1,0 +1,12 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="page-heading"><div><h1>Shipment evidence</h1><p class="muted">Find holds, detention and document discrepancies across imports and exports.</p></div></div>
+<form method="post" class="panel search">
+  <input type="hidden" name="csrf" value="{{user.csrf}}">
+  <label>Job, container or B/L number <input name="reference" required maxlength="300" placeholder="Enter a shipment reference"></label>
+  <button>Find shipment</button>
+</form>
+{% if error %}<p class="alert" role="alert">{{error}}</p>{% endif %}
+{% if answer %}{% include 'shipment_details.html' %}{% endif %}
+{% endblock %}
+

@@ -1,0 +1,68 @@
+{% macro source(e, user) -%}
+  {% if e.source == 'Email' and e.source_key %}<a href="/evidence/{{e.source_key}}">{{e.label}}</a>
+  {% elif e.source == 'PDF' and e.source_key %}<a href="/document/{{e.source_key}}/{{e.page}}#page={{e.page}}">{{e.label}} · p. {{e.page}}</a>
+  {% elif e.source == 'Tracker' %}
+    <form class="inline" action="/tracker" method="post"><input type="hidden" name="csrf" value="{{user.csrf}}"><button class="link-button" name="source" value="{{e.label}}">{{e.label}}</button></form>
+  {% else %}{{e.label}}{% endif %}
+{%- endmacro %}
+<section class="panel">
+  <div class="section-heading"><h2>{{answer.job.job}} <span class="muted">· {{answer.job.direction|capitalize}}</span></h2><span class="status">{{answer.job.status}}</span></div>
+  {% if owner %}<p class="muted">Job customer · {{owner}}</p>{% endif %}
+  <h3>{{ 'Most likely recorded cause' if answer.cause else 'Cause could not be determined' }}</h3>
+  <p class="finding">{{answer.description}}</p>
+  {% if answer.conflict %}<p class="alert">The shipment evidence conflicts or points to more than one cause. Verify the current position before relying on it.</p>{% endif %}
+  {% if answer.historical %}<p class="muted">The export marks the job as released, shipped or closed. Recorded issues may relate to earlier delays.</p>{% endif %}
+  {% if answer.party %}<p>Responsibility guidance · {{answer.party}}</p>{% endif %}
+  {% if answer.candidates|length > 1 %}<p class="muted">Other recorded possibilities{% for c in answer.candidates[1:] %} · {{cause_labels[c][0]}}{% endfor %}</p>{% endif %}
+  {% if answer.support %}<h3>Supporting records</h3><ul>{% for e in answer.support %}<li>{{e.when or 'Date unverified'}} · {{source(e, user)}}</li>{% endfor %}</ul>{% endif %}
+  <h3>Timeline</h3>
+  {% if answer.movement or answer.events %}
+  <ol class="activity">
+  {% for item in answer.timeline %}
+    <li><span>{{item.when or 'Date unverified'}}</span><div>
+      {% if item.source in ['Email','PDF','Tracker','Field','Demo'] %}
+        {% if item.release %}Release or approval recorded{% elif item.concepts %}{{cause_labels[item.concepts[0]][0]}}{% endif %}
+        <small>{{source(item, user)}}</small>
+      {% else %}
+        {{item.label}}{% if item.unit %} · {{item.unit}}{% endif %}<small>{{item.source}}</small>
+      {% endif %}
+    </div></li>
+  {% endfor %}
+  </ol>
+  {% else %}<p class="muted">There are no dated shipment movements or supporting messages.</p>{% endif %}
+</section>
+<section class="panel">
+  <h2>Demurrage and detention</h2>
+  <p class="muted">Movement and tariff calculation · LEGACY_CONTAINER_LIST.csv and REF_carrier_free_time_and_tariff.csv</p>
+  {% if charge_citations %}<p>Tariff and allocation references{% for c in charge_citations %} · <a href="{{c.url}}">{{c.document}} §{{c.section}}, p. {{c.page}}</a>{% endfor %}</p>{% endif %}
+  {% for c in answer.dd.containers %}
+    <details open><summary>{{c.container}} · {% if c.amount is not none %}{{c.days}} chargeable day(s) · MYR {{c.amount}}{% else %}Calculation unavailable{% endif %}</summary>
+    {% if c.amount is not none %}
+    <p>{{c.start}} to {{c.evaluated_through}} · {{c.free}} free day(s){% if c.provisional %} · Provisional, actual end date missing{% endif %}</p>
+    {% for s in c.segments %}<p>{{s.days|length}} day(s), MYR {{s.amount}} · {{s.cause}} · {{s.party}}<small>{{s.days|join(', ')}}</small></p>
+    {% if s.evidence %}<ul>{% for e in s.evidence %}<li>{{e.when}} · {{source(e, user)}}</li>{% endfor %}</ul>{% endif %}{% endfor %}
+    {% if c.storage %}<p class="alert">{{c.storage}}</p>{% endif %}
+    {% else %}<p class="muted">{{c.reason}}</p>{% endif %}
+    </details>
+  {% else %}<p class="muted">No comparable container movement recorded.</p>{% endfor %}
+  <h3>Posted charges</h3>
+  {% if answer.dd.posted %}<p>Job-level totals, including storage and eligible credits · MYR {{answer.dd.posted_total or 'unavailable'}}</p>
+  <ul>{% for p in answer.dd.posted %}<li>{{p.posted or 'Date unverified'}} · {{p.code}} · {{p.currency}} {{p.amount}}{% if p.days is not none %} · {{p.days}} day(s){% endif %}<small>{{p.source}}</small></li>{% endfor %}</ul>
+  {% else %}<p class="muted">No D&D or storage lines were found in the charge export.</p>{% endif %}
+</section>
+<section class="panel">
+  <h2>Document comparison</h2>
+  {% for entry in answer.mismatches %}
+    <h3>{{entry.field|capitalize}}</h3>
+    {% if entry.pairs %}
+    <ul>{% for pair in entry.pairs[:12] %}<li>
+    {% for side in pair %}{% if not loop.first %} ↔ {% endif %}<a href="/document/{{side.ref}}/{{side.page}}#page={{side.page}}">{{side.kind}} {{side.source}}, p. {{side.page}}</a> · {{side.value}}{% if side.scanned %} (OCR, verify){% endif %}{% endfor %}
+    </li>{% endfor %}</ul>
+    {% else %}<p class="muted">{{ 'Available comparable values agree.' if entry.comparable else 'Comparable fields are insufficient to establish agreement.' }}</p>{% endif %}
+    {% if entry.missing %}<p class="muted">Field unavailable from {{entry.missing|join(', ')}}.</p>{% endif %}
+  {% else %}<p class="muted">No differences were detected in comparable fields.</p>{% endfor %}
+  {% if answer.job.documents %}
+  <details><summary>Open source pages ({{answer.job.documents|length}})</summary><ul>{% for d in answer.job.documents %}<li><a href="/document/{{d.key}}/{{d.page}}#page={{d.page}}">{{d.kind}} · {{d.source}} · p. {{d.page}}</a>{% if d.scanned %} · OCR{% endif %}{% if d.reconstructed %} · Reference reconstructed from OCR, verify before use{% endif %}</li>{% endfor %}</ul></details>
+  {% endif %}
+</section>
+

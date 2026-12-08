@@ -1,0 +1,68 @@
+{% extends 'base.html' %}
+{% block content %}
+<a class="back" href="/">← Review queue</a>
+<div class="page-heading">
+  <div><h1>Customer ticket</h1><p class="mono muted">{{ ticket.id }}</p></div>
+  <a class="counter" href="/?view=pending"><strong data-pending aria-live="polite">{{ count }}</strong> drafts awaiting review</a>
+</div>
+<div class="ticket-grid">
+<section class="panel">
+  <div class="section-heading"><h2>Customer message</h2><span class="status">{{ ticket.status }}</span></div>
+  <p class="message">{{ message or 'Message removed' }}</p>
+  <dl class="facts">
+    <div><dt>Received</dt><dd>{{ticket.created|moment}}</dd></div><div><dt>Reviewer</dt><dd>{{ticket.reviewer_name or 'Unassigned'}}</dd></div>
+    <div><dt>Recipient</dt><dd>{{ 'Verified shipment owner' if verified else 'Verification required' }}</dd></div><div><dt>Reminder</dt><dd>{{ticket.reminder or '—'}}</dd></div>
+    {% if ticket.approved_at %}<div><dt>Approved</dt><dd>{{ticket.approver_name}} · {{ticket.approved_at|moment}}</dd></div>{% endif %}
+    {% if ticket.sent_at %}<div><dt>Sent</dt><dd>{{ticket.sent_at|moment}}</dd></div>{% endif %}
+  </dl>
+  {% if ticket.reason %}<p class="alert">{{ ticket.reason }}</p>{% endif %}
+</section>
+<section class="panel">
+  <h2>Reply review</h2>
+  {% if draft %}<details><summary>Original proposed reply</summary><p class="message">{{ draft }}</p></details>{% endif %}
+  {% if approved %}<p class="message">{{ approved }}</p>{% endif %}
+  {% if ticket.status in ['Sending','Approved'] %}<p class="muted">The delivery worker will recheck the recipient before sending.</p>{% endif %}
+  {% if ticket.status == 'Delivery uncertain' %}<p class="alert">Check the Telegram conversation before resolving this ticket. The worker will avoid another send.</p>{% endif %}
+  {% if ticket.status in ['Pending review', 'Manual reply needed'] %}
+  <form class="stack" action="/ticket/{{ticket.id}}/review" method="post">
+    <input type="hidden" name="csrf" value="{{user.csrf}}"><input type="hidden" name="rev" value="{{ticket.rev}}">
+    <label>{% if draft %}Review or edit reply{% else %}Manual reply{% endif %}
+    <textarea name="reply" rows="5" maxlength="1200">{{ secure_notice if overseas else (draft or ('' if verified else generic)) }}</textarea>
+    </label>
+    <div class="actions"><button name="action" value="approve">Approve for delivery</button><button name="action" value="reject" class="secondary">Reject</button></div>
+  </form>
+  {% if ticket.status == 'Manual reply needed' %}
+  <form class="secondary-form" action="/ticket/{{ticket.id}}/review" method="post">
+    <input type="hidden" name="csrf" value="{{user.csrf}}"><input type="hidden" name="rev" value="{{ticket.rev}}"><button class="secondary" name="action" value="reanalyze">Run analysis again</button>
+  </form>
+  {% endif %}
+  {% endif %}
+  {% if user.role == 'supervisor' and ticket.status in ['New','Pending review','Manual reply needed'] %}
+  <form class="stack secondary-form" action="/ticket/{{ticket.id}}/review" method="post">
+    <input type="hidden" name="csrf" value="{{user.csrf}}"><input type="hidden" name="rev" value="{{ticket.rev}}">
+    <label>Assign reviewer <select name="reviewer" required>
+      <option value="">Choose a reviewer</option>{% for r in reviewers %}<option value="{{r.id}}" {% if r.id == ticket.reviewer %}selected{% endif %}>{{r.name}}</option>{% endfor %}
+    </select></label><button name="action" value="assign" class="secondary">Reassign</button>
+  </form>{% endif %}
+  {% if user.role == 'supervisor' and ticket.status in ['Sent','Rejected','Delivery failed','Delivery uncertain','Manual reply needed'] %}
+  <form class="secondary-form" action="/ticket/{{ticket.id}}/review" method="post">
+    <input type="hidden" name="csrf" value="{{user.csrf}}"><input type="hidden" name="rev" value="{{ticket.rev}}"><button class="secondary" name="action" value="close">Close ticket</button>
+  </form>{% endif %}
+</section>
+</div>
+{% if answer %}{% include 'shipment_details.html' %}{% endif %}
+{% if draft_sources %}<section class="panel"><details><summary>Sources considered when drafting</summary><ul>{% for label in draft_sources %}<li>{{label}}</li>{% endfor %}</ul></details></section>{% endif %}
+{% if kb %}{% include 'knowledge_details.html' %}{% endif %}
+<section class="panel">
+  <h2>Activity</h2>
+  {% if events %}<ol class="activity">{% for e in events %}<li><span>{{e.moment|moment}}</span><div><strong>{{e.event|replace('_',' ')|capitalize}}</strong> · {{e.name or 'Workflow'}}{% if e.detail %}<small>{{e.detail}}</small>{% endif %}</div></li>{% endfor %}</ol>
+  {% else %}<p class="muted">No activity recorded.</p>{% endif %}
+  {% for moment, name, original, sent in revisions %}
+  <details><summary>Approval wording · {{name}} · {{moment|moment}}</summary>
+    {% if original and original != sent %}<h3>Proposed wording</h3><p class="message">{{original}}</p>{% endif %}
+    <h3>Approved wording</h3><p class="message">{{sent}}</p>
+  </details>
+  {% endfor %}
+</section>
+{% endblock %}
+

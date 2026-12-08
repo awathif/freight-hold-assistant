@@ -1,0 +1,28 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="page-heading">
+  <div><h1>Review queue</h1>
+  <p class="muted">{{ 'All customer tickets and review activity' if user.role == 'supervisor' else 'Customer tickets assigned to you' }}</p></div>
+  <a class="counter" href="/?view=pending"><strong data-pending aria-live="polite">{{ count }}</strong> drafts awaiting review</a>
+</div>
+{% if bot_state in ['disabled','unavailable'] %}<p class="alert">Telegram is disconnected. Review and shipment lookup are available.</p>{% endif %}
+<section class="panel">
+  <div class="filters"><a href="/" {% if view == 'all' %}aria-current="page"{% endif %}>All tickets</a><a href="/?view=pending" {% if view == 'pending' %}aria-current="page"{% endif %}>Pending review</a><a href="/?view=overdue" {% if view == 'overdue' %}aria-current="page"{% endif %}>Overdue</a></div>
+  {% if tickets %}
+  <div class="scroll"><table><thead><tr><th>Ticket</th><th>Status</th><th>Received</th><th>Reviewer</th><th>Approver</th></tr></thead><tbody>
+  {% for t in tickets %}<tr>
+    <td><a class="mono" href="/ticket/{{ t.id }}">{{ t.id }}</a>{% if t.intent %}<small>{{ t.intent|capitalize }}</small>{% endif %}</td>
+    <td><span class="status">{{t.status}}</span>{% if t.status == 'Pending review' and t.pending < cutoff %} <span class="overdue">Overdue</span>{% endif %}</td>
+    <td>{{ t.created|moment }}</td><td>{{ t.reviewer_name or 'Unassigned' }}</td><td>{{ t.approver_name or '—' }}</td>
+  </tr>{% endfor %}
+  </tbody></table></div>
+  {% else %}<p class="empty">There are no tickets in this view.</p>{% endif %}
+  {% if page > 1 or more %}
+  <nav class="filters" aria-label="Queue pages">
+    {% if page > 1 %}<a href="/?view={{view}}&amp;page={{page-1}}">Previous</a>{% endif %}
+    {% if more %}<a href="/?view={{view}}&amp;page={{page+1}}">Next</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+{% endblock %}
+

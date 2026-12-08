@@ -1,0 +1,7 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="page-heading"><div><h1>Source document</h1><p class="muted">{{kind|capitalize}} · Page {{page}}</p></div>
+<nav class="pages" aria-label="Document pages">{% for p in pages %}<a href="/document/{{ref}}/{{p}}#page={{p}}" {% if p==page %}aria-current="page"{% endif %}>{{p}}</a>{% endfor %}</nav></div>
+<section class="panel source-page" id="page={{page}}"><img src="/document/{{ref}}/{{page}}?image=1" alt="Source document, page {{page}}"></section>
+{% endblock %}
+

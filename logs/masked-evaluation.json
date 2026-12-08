@@ -1,0 +1,61 @@
+{
+  "document_fixture_checks": 3,
+  "fixture_manual_cases": 3,
+  "fixture_messages_succeeded": 1,
+  "fixture_reminders": 1,
+  "fixture_run_seconds": 4.445,
+  "harness": "freight-concepts-v1",
+  "load": {
+    "http_200": 40,
+    "p50_ms": 136.7,
+    "p95_ms": 248.0,
+    "requests": 40,
+    "workers": 8
+  },
+  "machine_workflow_seconds": 0.1569,
+  "ocr_identity_and_signature_page_excluded": true,
+  "ocr_rotated_canary_read": true,
+  "ocr_rotated_projected_leaks": 0,
+  "privacy_canaries": 4,
+  "privacy_leaks": 0,
+  "procedure_replacement_checked": true,
+  "provided_corpus": {
+    "closed_cases": 180,
+    "current_procedures": 16,
+    "held_out_subject_anchors": {
+      "examples": 7,
+      "export": 3,
+      "flagged_conflict": 1,
+      "import": 4,
+      "source_found": 7,
+      "top_cause": 7
+    },
+    "import_warnings": {
+      "unlinked_document_pages": 60
+    },
+    "jobs": 100,
+    "ocr_pages_linked": 45,
+    "resolved_owners": 100,
+    "retrieval": {
+      "case_questions": 6,
+      "citation_claims": 197,
+      "keyword_case_top3": 1,
+      "keyword_top1": 9,
+      "keyword_top2": 10,
+      "questions": 20,
+      "semantic_case_top3": 6,
+      "semantic_top1": 19,
+      "semantic_top2": 19
+    },
+    "scanned_input_pages": 221,
+    "source_startup_seconds": 5.006,
+    "supplied_message_outcomes": {
+      "drafted": 7,
+      "manual": 5
+    },
+    "text_pages_linked": 279
+  },
+  "tariff_fixture_checks": 3,
+  "uncertain_delivery_retried": false,
+  "workflow_checks": 23
+}

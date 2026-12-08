@@ -1,0 +1,19 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="page-heading"><div><h1>Staff assistant</h1><p class="muted">Ask about current procedures, historical cases or tickets you can access.</p></div></div>
+<section class="panel">
+<form method="post" class="stack">
+<input type="hidden" name="csrf" value="{{user.csrf}}">
+<label>Search <select name="mode"><option value="knowledge" {% if mode == 'knowledge' %}selected{% endif %}>Procedures and closed cases</option><option value="tickets" {% if mode == 'tickets' %}selected{% endif %}>Ticket status and assignments</option></select></label>
+<label>Question <textarea name="question" maxlength="700" rows="3" placeholder="What should I do when the declared value is queried?" required></textarea></label>
+<button>Ask assistant</button>
+</form></section>
+{% if kb %}{% include 'knowledge_details.html' %}{% endif %}
+{% if items is not none and items is defined %}
+<section class="panel"><h2>Ticket results</h2>
+{% if items %}<ul>{% for item in items %}<li><a class="mono" href="/ticket/{{item.id}}">{{item.id}}</a> · {{item.status}} · {{item.reviewer_name or 'Unassigned'}}{% if item.pending %}<small>Entered review {{item.pending|moment}}</small>{% endif %}</li>{% endfor %}</ul>
+{% else %}<p class="muted">No visible tickets matched.</p>{% endif %}
+</section>
+{% endif %}
+{% endblock %}
+

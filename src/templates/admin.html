@@ -1,0 +1,51 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="page-heading"><div><h1>Administration</h1><p class="muted">Manage staff accounts, verified Telegram links and current procedures.</p></div></div>
+<div class="ticket-grid">
+<section class="panel">
+<h2>Staff accounts</h2>
+<form method="post" action="/admin/user" class="stack">
+<input type="hidden" name="csrf" value="{{user.csrf}}">
+<label>Username <input name="username" required maxlength="40"></label>
+<label>Email <input name="email" type="email" required maxlength="200"></label>
+<label>Initial password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="200" required></label>
+<label>Role <select name="role"><option value="operations">Operations executive</option><option value="supervisor">Supervisor</option><option value="admin">Administrator</option></select></label>
+<button>Create account</button>
+</form>
+<div class="stack secondary-form">
+{% for a in users %}{% if a.id != user.id %}
+<form method="post" action="/admin/role" class="stack account-form">
+<input type="hidden" name="csrf" value="{{user.csrf}}"><input type="hidden" name="uid" value="{{a.id}}">
+<strong>{{a.name}}</strong><label>Role <select name="role">{% for role in ['operations','supervisor','admin'] %}<option {% if a.role == role %}selected{% endif %}>{{role}}</option>{% endfor %}</select></label>
+<label>Account state <select name="enabled"><option value="1" {% if a.enabled %}selected{% endif %}>Enabled</option><option value="0" {% if not a.enabled %}selected{% endif %}>Disabled</option></select></label>
+<button class="secondary">Save account</button></form>
+{% endif %}{% endfor %}
+</div>
+</section>
+<section class="panel">
+<h2>Telegram links</h2>
+<form method="post" action="/admin/link" class="stack">
+<input type="hidden" name="csrf" value="{{user.csrf}}">
+<label>Private chat ID <input name="chat" inputmode="numeric" required maxlength="19"></label>
+<label>Customer <select name="party"><option value="">Unlink this chat</option>{% for id, name in customers|dictsort %}<option value="{{id}}">{{name}} ({{id}})</option>{% endfor %}</select></label>
+<label class="check"><input type="checkbox" name="verified" value="yes" required> I verified the requester and the chat through an existing trusted customer channel.</label>
+<button>Save link</button>
+</form>
+{% if links %}<details class="secondary-form"><summary>Linked customers</summary><ul>{% for link in links %}<li>{{customers.get(link.party, link.party)}} · {{link.changed_at|moment}}</li>{% endfor %}</ul></details>{% endif %}
+</section>
+</div>
+{% if not overseas %}
+<section class="panel">
+<h2>Procedure versions</h2>
+<form action="/admin/procedure" method="post" enctype="multipart/form-data" class="stack">
+<input type="hidden" name="csrf" value="{{user.csrf}}">
+<label>Procedure code <input name="code" placeholder="SOP-IMP-01" required></label>
+<label>New version <input type="number" name="version" min="1" max="999" required></label>
+<label>Current procedure PDF <input type="file" name="file" accept="application/pdf" required></label>
+<button>Publish procedure version</button>
+</form>
+{% if versions %}<details class="secondary-form"><summary>Current register · {{versions|length}} procedures</summary><ul>{% for code,v in versions.items() %}<li>{{code}} · version {{v}}</li>{% endfor %}</ul></details>{% endif %}
+</section>
+{% endif %}
+{% endblock %}
+

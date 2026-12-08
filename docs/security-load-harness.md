@@ -1,0 +1,20 @@
+# Security, load and AI harness
+
+| Control | Implementation |
+| --- | --- |
+| Authentication | Scrypt password hashes with per-user salts, no default password, random session tokens stored as hashes, eight-hour expiry, HttpOnly and SameSite cookies, Secure cookies under HTTPS, and throttled sign-in. |
+| Authorisation | Operations sees assigned tickets, supervisors see the queue and review history, administrators manage mappings, accounts and procedures. The server rechecks the role on each route. Admin and unassigned operation accounts cannot approve. |
+| Browser and document handling | CSRF tokens on form mutations, request size limits, no-store headers, template escaping and page rasterization. Uploads use application-chosen filenames, size/page limits and the procedure header version. The viewer does not execute PDF actions or serve arbitrary paths. Run with a patched PDF library, restricted process and dedicated permission boundary. |
+| Customer identity | Private Telegram updates only. Chat IDs use keyed lookup. Account ownership is checked before evidence can create a draft and again in the delivery transaction. Unverified replies are limited to a fixed generic message in the simulator. |
+| Prompt injection | Messages, emails and procedure lines are untrusted. A fixed allowlist projection prevents instruction text or tool arguments from crossing into inference. Recognized instruction phrases route to manual or are ignored. A social-engineered false shipping event still needs source judgement. |
+| Auditing | Session activity, evidence access, approvals, edits, assignments, delivery states, reminders and admin changes are recorded. The original proposed and approved versions are kept encrypted for comparison. The public run log is aggregated and omits identifiers. |
+| Load | SQLite WAL and bounded write transactions, per-IP request limiting, bounded poll batches, durable update deduplication and async worker loop. Indexes and masked retrieval cache keep repeated questions inexpensive. Run one Uvicorn worker. First import OCR is CPU-heavy and cached locally by PDF digest. |
+| Delivery recovery | Known rate limits get a cooldown and retry. Explicit rejection shows delivery failed. A timeout or crash during sending leaves an uncertain delivery for reconciliation. Telegram sendMessage and SMTP do not provide an end-to-end idempotency guarantee. Treat uncertainty as an explicit state and check the conversation before any new reply. |
+| Reminders | The due timestamp and reminder claim are durable. Local SMTP connection failures can retry after a minute. Once a send is attempted, ambiguous SMTP results require reconciliation. Mail has the ticket URL and no customer text, names or job references. |
+
+## Model contract and fallback
+
+The [prompt contract](../prompts/freight-concepts-v1.md) describes version freight-concepts-v1. The local harness classifies an allowed freight intent and retrieves structured procedure/case statements. Citations are validated against the active document, section, and page map. Cause and tariff computation use shipment data read from the exports. Language generation uses reviewed finite phrases. Empty retrieval, inability to verify ownership, competing shipment evidence, poor OCR and out-of-scope requests fall back to a manual ticket with the reason. The staff chatbot reads the scoped ticket API or the masked index and has no transition or delivery capability.
+
+The masked evaluation tests authorization, deduplication, approval edits, reminders after reopening the store, concurrent requests and canary projection. Remote Telegram and mailbox interoperability remain integration checks for the real simulator or a user-owned bot. Telegram retains undelivered updates for no more than 24 hours and can restart its update ID sequence after a week of inactivity. The worker resets a stale checkpoint before polling. A deployment needs uptime monitoring and a fallback support channel. [Telegram Bot API update delivery](https://core.telegram.org/bots/api#getting-updates)
+

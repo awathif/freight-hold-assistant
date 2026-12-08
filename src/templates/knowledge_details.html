@@ -1,0 +1,14 @@
+{% if kb.message %}<section class="panel"><p>{{kb.message}}</p></section>{% else %}
+<div class="ticket-grid">
+  <section class="panel"><h2>Current procedures</h2>
+  {% if kb.procedure %}
+  <ul class="claims">{% for c in kb.procedure %}<li>{{c.text}} <small><a href="{{c.url}}">{{c.document}} · §{{c.section}} · p. {{c.page}}</a></small></li>{% endfor %}</ul>
+  {% else %}<p class="muted">No matching current procedure.</p>{% endif %}</section>
+  <section class="panel"><h2>Closed case history</h2>
+  <p class="muted">Historical records may be incomplete. Apply the current company procedure.</p>
+  {% if kb.case %}
+  <ul class="claims">{% for c in kb.case %}<li>{{c.text}} <small><a href="{{c.url}}">{{c.document}} · §{{c.section}} · p. {{c.page}}</a></small></li>{% endfor %}</ul>
+  {% else %}<p class="muted">No matching closed case.</p>{% endif %}</section>
+</div>
+{% endif %}
+
